@@ -79,6 +79,7 @@ type Router struct {
 	hasHosts               bool
 	hasRoutes              bool
 	hasSubRouters          bool
+	singleChild            singleChildMatcher
 
 	middleware []Middleware
 
@@ -142,6 +143,117 @@ type routeMethods struct {
 	allowImplicitHead       string
 	allowImplicitHeadValues []string
 	pattern                 string
+}
+
+type singleChildKind uint8
+
+const (
+	singleChildNone singleChildKind = iota
+	singleChildStatic
+	singleChildTailParam
+)
+
+type singleChildMatcher struct {
+	kind      singleChildKind
+	prefix    string
+	paramName string
+	child     *childRouter
+}
+
+func parseSingleChildMatcher(matchPattern string, child *childRouter) singleChildMatcher {
+	if !isDynamicMatchPattern(matchPattern) {
+		return singleChildMatcher{
+			kind:   singleChildStatic,
+			prefix: matchPattern,
+			child:  child,
+		}
+	}
+
+	lastSlash := strings.LastIndexByte(matchPattern, '/')
+	if lastSlash < 0 {
+		return singleChildMatcher{}
+	}
+	prefix := matchPattern[:lastSlash+1]
+	seg := matchPattern[lastSlash+1:]
+	if isDynamicMatchPattern(prefix) || len(seg) < 3 || seg[0] != '{' || seg[len(seg)-1] != '}' {
+		return singleChildMatcher{}
+	}
+	name := seg[1 : len(seg)-1]
+	if name[0] == '*' || strings.ContainsAny(name, "{}") {
+		return singleChildMatcher{}
+	}
+	return singleChildMatcher{
+		kind:      singleChildTailParam,
+		prefix:    prefix,
+		paramName: name,
+		child:     child,
+	}
+}
+
+func (m *singleChildMatcher) match(path string, params *match.Params) (*childRouter, string, bool) {
+	switch m.kind {
+	case singleChildStatic:
+		if m.prefix == "/" {
+			if path == "" || path[0] != '/' {
+				return nil, "", false
+			}
+			if len(path) >= 2 && path[1] == '/' {
+				return m.child, remainingChildPath(path, 2), true
+			}
+			return m.child, remainingChildPath(path, 1), true
+		}
+		n := len(m.prefix)
+		if len(path) < n || path[:n] != m.prefix {
+			return nil, "", false
+		}
+		if len(path) == n {
+			return m.child, "/", true
+		}
+		if path[n] != '/' {
+			return nil, "", false
+		}
+		if n+1 == len(path) {
+			return m.child, "/", true
+		}
+		if path[n+1] == '/' {
+			return m.child, remainingChildPath(path, n+2), true
+		}
+		return m.child, path[n:], true
+
+	case singleChildTailParam:
+		n := len(m.prefix)
+		if len(path) <= n || path[:n] != m.prefix {
+			return nil, "", false
+		}
+		tail := path[n:]
+		slash := strings.IndexByte(tail, '/')
+		if slash < 0 {
+			params.Append(m.paramName, tail)
+			return m.child, "/", true
+		}
+		if slash == 0 {
+			return nil, "", false
+		}
+		params.Append(m.paramName, tail[:slash])
+		sep := n + slash
+		if sep+1 == len(path) {
+			return m.child, "/", true
+		}
+		if path[sep+1] == '/' {
+			return m.child, remainingChildPath(path, sep+2), true
+		}
+		return m.child, path[sep:], true
+	}
+	return nil, "", false
+}
+
+func (r *Router) registerChild(matchPattern string, child *childRouter) {
+	if !r.hasSubRouters {
+		r.singleChild = parseSingleChildMatcher(matchPattern, child)
+		r.hasSubRouters = true
+		return
+	}
+	r.singleChild = singleChildMatcher{}
 }
 
 type childRouter struct {
@@ -438,6 +550,10 @@ func (r *Router) matchPath(path string, params *match.Params) (*pathEntry, bool)
 // appends the captures of the matched prefix to params and returns the path
 // that remains for the child. When the result is false, params is unchanged.
 func (r *Router) matchChildPrefix(path string, params *match.Params) (*childRouter, string, bool) {
+	if r.singleChild.kind != singleChildNone {
+		return r.singleChild.match(path, params)
+	}
+
 	base := params.Len()
 
 	var mount *pathEntry

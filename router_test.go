@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3026,6 +3027,67 @@ func TestNormalizeRequestHostMatchesSlowPath(t *testing.T) {
 		if got != want {
 			t.Fatalf("normalizeRequestHost(%q) = %q, want %q", host, got, want)
 		}
+	}
+}
+
+func TestSingleChildMatcherMatchesGeneralPrefixMatcher(t *testing.T) {
+	patterns := []string{
+		"/",
+		"/api",
+		"/api/v1",
+		"/{tenant}",
+		"/api/{version}",
+	}
+	paths := []string{
+		"",
+		"/",
+		"//",
+		"///",
+		"/a",
+		"/api",
+		"/api/",
+		"/api//",
+		"/api///",
+		"/api////",
+		"/api/users",
+		"/api//users",
+		"/api/v1",
+		"/api/v1/",
+		"/api/v1//",
+		"/api/v1///",
+		"/api/v1////",
+		"/api/v1/users",
+		"/api/v1//users",
+		"/apix",
+		"/apix/users",
+		"/other",
+	}
+
+	for _, pattern := range patterns {
+		t.Run(pattern, func(t *testing.T) {
+			r := New()
+			r.SubRouter(pattern)
+			if r.singleChild.kind == singleChildNone {
+				t.Fatalf("expected singleChild fast path for %q", pattern)
+			}
+
+			fastMatcher := r.singleChild
+			r.singleChild = singleChildMatcher{}
+
+			for _, path := range paths {
+				var fastParams, slowParams match.Params
+				fastChild, fastRest, fastOK := fastMatcher.match(path, &fastParams)
+				slowChild, slowRest, slowOK := r.matchChildPrefix(path, &slowParams)
+
+				if fastOK != slowOK || fastChild != slowChild || fastRest != slowRest || !slices.Equal(fastParams.All(), slowParams.All()) {
+					t.Fatalf("pattern=%q path=%q: fast=(%v, %q, %v, %v) != slow=(%v, %q, %v, %v)",
+						pattern, path,
+						fastChild != nil, fastRest, fastOK, fastParams.All(),
+						slowChild != nil, slowRest, slowOK, slowParams.All(),
+					)
+				}
+			}
+		})
 	}
 }
 
