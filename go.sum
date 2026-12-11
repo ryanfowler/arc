@@ -1,5 +1,5 @@
-github.com/ryanfowler/match v0.4.0 h1:U0oipwNuTdnYfPsoJrj6rDDM1uP0/EWvJYB1gH3n+Pk=
-github.com/ryanfowler/match v0.4.0/go.mod h1:h7xazxXGO4UXo4eVeK6GTvovJ5u8aQtItk3mTVs/9PM=
+github.com/ryanfowler/match v0.4.1 h1:8cmIiGyUML8nmWWBO6i0hKLJYd/AO5N8OEaKYw/NaBA=
+github.com/ryanfowler/match v0.4.1/go.mod h1:h7xazxXGO4UXo4eVeK6GTvovJ5u8aQtItk3mTVs/9PM=
 golang.org/x/net v0.63.0 h1:HCoTmNh9EpD1PpK8gBNFY4gcTY4N+KQEO8ylfIKqFJ0=
 golang.org/x/net v0.63.0/go.mod h1:15JLg3IX1bLjHK264EZQEbIpTiR/KVLuo9CTRWd0pig=
 golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=

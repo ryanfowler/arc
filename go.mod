@@ -3,7 +3,7 @@ module github.com/ryanfowler/arc
 go 1.26.0
 
 require (
-	github.com/ryanfowler/match v0.4.0
+	github.com/ryanfowler/match v0.4.1
 	golang.org/x/net v0.63.0
 )
 
