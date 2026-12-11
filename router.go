@@ -8,6 +8,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/ryanfowler/match"
 )
@@ -72,7 +74,8 @@ type Middleware func(http.Handler) http.Handler
 // ServeHTTP or with other registration and configuration methods.
 type Router struct {
 	pathRoutes             match.Router[*pathEntry]
-	compiledPathRoutes     *match.Matcher[*pathEntry]
+	compiledPathRoutes     atomic.Pointer[match.Matcher[*pathEntry]]
+	compileMu              sync.Mutex
 	pathEntries            map[string]*pathEntry
 	hostRoutes             hostMatcher[*childRouter]
 	hasDynamicPathPatterns bool
@@ -540,10 +543,25 @@ func (r *Router) servePath(w http.ResponseWriter, req *http.Request, path string
 // matchPath appends the captured parameters to params. When the result is
 // false, params is unchanged.
 func (r *Router) matchPath(path string, params *match.Params) (*pathEntry, bool) {
-	if r.compiledPathRoutes != nil {
-		return r.compiledPathRoutes.MatchAppend(path, params)
+	return r.compiledMatcher().MatchAppend(path, params)
+}
+
+func (r *Router) compiledMatcher() *match.Matcher[*pathEntry] {
+	if compiled := r.compiledPathRoutes.Load(); compiled != nil {
+		return compiled
 	}
-	return r.pathRoutes.MatchAppend(path, params)
+	return r.compilePathRoutesSlow()
+}
+
+func (r *Router) compilePathRoutesSlow() *match.Matcher[*pathEntry] {
+	r.compileMu.Lock()
+	defer r.compileMu.Unlock()
+	if compiled := r.compiledPathRoutes.Load(); compiled != nil {
+		return compiled
+	}
+	compiled := r.pathRoutes.Compile()
+	r.compiledPathRoutes.Store(compiled)
+	return compiled
 }
 
 // matchChildPrefix finds the subrouter or mounted handler that owns path. It
@@ -556,14 +574,7 @@ func (r *Router) matchChildPrefix(path string, params *match.Params) (*childRout
 
 	base := params.Len()
 
-	var mount *pathEntry
-	var rest string
-	var ok bool
-	if r.compiledPathRoutes != nil {
-		mount, rest, ok = r.compiledPathRoutes.MatchPrefixAppend(path, params)
-	} else {
-		mount, rest, ok = r.pathRoutes.MatchPrefixAppend(path, params)
-	}
+	mount, rest, ok := r.compiledMatcher().MatchPrefixAppend(path, params)
 	if ok && mount.child != nil {
 		return mount.child, rest, true
 	}
@@ -712,23 +723,10 @@ func (r *Router) insertRoute(reg routeRegistration) error {
 	return insertRouteRegistration(r, reg)
 }
 
-// maxCompiledPathPatterns is the largest number of path patterns for which a
-// router keeps a compiled matcher.
-//
-// A compiled matcher makes lookups faster, but it must be rebuilt after each
-// registration, and one rebuild takes time proportional to the number of
-// patterns. The limit keeps the total registration cost of a router small. A
-// router with more patterns uses pathRoutes directly. Lookups on large tables
-// gain little from compilation.
-const maxCompiledPathPatterns = 256
-
-// compilePathRoutes updates compiledPathRoutes after a change to pathRoutes.
+// compilePathRoutes invalidates compiledPathRoutes after a change to pathRoutes
+// so it is rebuilt lazily on the first lookup that needs it.
 func (r *Router) compilePathRoutes() {
-	if len(r.pathEntries) > maxCompiledPathPatterns {
-		r.compiledPathRoutes = nil
-		return
-	}
-	r.compiledPathRoutes = r.pathRoutes.Compile()
+	r.compiledPathRoutes.Store(nil)
 }
 
 func (r *Router) ensurePathEntries(capHint int) {
