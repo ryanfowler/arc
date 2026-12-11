@@ -290,7 +290,151 @@ func joinHostPattern(labels []hostLabelPattern, sep string) string {
 	return b.String()
 }
 
+const (
+	hostCharLabel uint8 = iota
+	hostCharDot
+	hostCharColon
+	hostCharNonASCII
+	hostCharInvalid
+)
+
+var requestHostCharTable = [256]uint8{
+	0x00: hostCharInvalid, 0x01: hostCharInvalid, 0x02: hostCharInvalid, 0x03: hostCharInvalid,
+	0x04: hostCharInvalid, 0x05: hostCharInvalid, 0x06: hostCharInvalid, 0x07: hostCharInvalid,
+	0x08: hostCharInvalid, 0x09: hostCharInvalid, 0x0a: hostCharInvalid, 0x0b: hostCharInvalid,
+	0x0c: hostCharInvalid, 0x0d: hostCharInvalid, 0x0e: hostCharInvalid, 0x0f: hostCharInvalid,
+	0x10: hostCharInvalid, 0x11: hostCharInvalid, 0x12: hostCharInvalid, 0x13: hostCharInvalid,
+	0x14: hostCharInvalid, 0x15: hostCharInvalid, 0x16: hostCharInvalid, 0x17: hostCharInvalid,
+	0x18: hostCharInvalid, 0x19: hostCharInvalid, 0x1a: hostCharInvalid, 0x1b: hostCharInvalid,
+	0x1c: hostCharInvalid, 0x1d: hostCharInvalid, 0x1e: hostCharInvalid, 0x1f: hostCharInvalid,
+	' ': hostCharInvalid, '!': hostCharInvalid, '"': hostCharInvalid, '#': hostCharInvalid,
+	'$': hostCharInvalid, '%': hostCharInvalid, '&': hostCharInvalid, '\'': hostCharInvalid,
+	'(': hostCharInvalid, ')': hostCharInvalid, '*': hostCharInvalid, '+': hostCharInvalid,
+	',': hostCharInvalid, '-': hostCharLabel, '.': hostCharDot, '/': hostCharInvalid,
+	'0': hostCharLabel, '1': hostCharLabel, '2': hostCharLabel, '3': hostCharLabel,
+	'4': hostCharLabel, '5': hostCharLabel, '6': hostCharLabel, '7': hostCharLabel,
+	'8': hostCharLabel, '9': hostCharLabel, ':': hostCharColon, ';': hostCharInvalid,
+	'<': hostCharInvalid, '=': hostCharInvalid, '>': hostCharInvalid, '?': hostCharInvalid,
+	'@': hostCharInvalid,
+	'A': hostCharLabel, 'B': hostCharLabel, 'C': hostCharLabel, 'D': hostCharLabel,
+	'E': hostCharLabel, 'F': hostCharLabel, 'G': hostCharLabel, 'H': hostCharLabel,
+	'I': hostCharLabel, 'J': hostCharLabel, 'K': hostCharLabel, 'L': hostCharLabel,
+	'M': hostCharLabel, 'N': hostCharLabel, 'O': hostCharLabel, 'P': hostCharLabel,
+	'Q': hostCharLabel, 'R': hostCharLabel, 'S': hostCharLabel, 'T': hostCharLabel,
+	'U': hostCharLabel, 'V': hostCharLabel, 'W': hostCharLabel, 'X': hostCharLabel,
+	'Y': hostCharLabel, 'Z': hostCharLabel,
+	'[': hostCharInvalid, '\\': hostCharInvalid, ']': hostCharInvalid, '^': hostCharInvalid,
+	'_': hostCharInvalid, '`': hostCharInvalid,
+	'a': hostCharLabel, 'b': hostCharLabel, 'c': hostCharLabel, 'd': hostCharLabel,
+	'e': hostCharLabel, 'f': hostCharLabel, 'g': hostCharLabel, 'h': hostCharLabel,
+	'i': hostCharLabel, 'j': hostCharLabel, 'k': hostCharLabel, 'l': hostCharLabel,
+	'm': hostCharLabel, 'n': hostCharLabel, 'o': hostCharLabel, 'p': hostCharLabel,
+	'q': hostCharLabel, 'r': hostCharLabel, 's': hostCharLabel, 't': hostCharLabel,
+	'u': hostCharLabel, 'v': hostCharLabel, 'w': hostCharLabel, 'x': hostCharLabel,
+	'y': hostCharLabel, 'z': hostCharLabel,
+	'{': hostCharInvalid, '|': hostCharInvalid, '}': hostCharInvalid, '~': hostCharInvalid,
+	0x7f: hostCharInvalid,
+	0x80: hostCharNonASCII, 0x81: hostCharNonASCII, 0x82: hostCharNonASCII, 0x83: hostCharNonASCII,
+	0x84: hostCharNonASCII, 0x85: hostCharNonASCII, 0x86: hostCharNonASCII, 0x87: hostCharNonASCII,
+	0x88: hostCharNonASCII, 0x89: hostCharNonASCII, 0x8a: hostCharNonASCII, 0x8b: hostCharNonASCII,
+	0x8c: hostCharNonASCII, 0x8d: hostCharNonASCII, 0x8e: hostCharNonASCII, 0x8f: hostCharNonASCII,
+	0x90: hostCharNonASCII, 0x91: hostCharNonASCII, 0x92: hostCharNonASCII, 0x93: hostCharNonASCII,
+	0x94: hostCharNonASCII, 0x95: hostCharNonASCII, 0x96: hostCharNonASCII, 0x97: hostCharNonASCII,
+	0x98: hostCharNonASCII, 0x99: hostCharNonASCII, 0x9a: hostCharNonASCII, 0x9b: hostCharNonASCII,
+	0x9c: hostCharNonASCII, 0x9d: hostCharNonASCII, 0x9e: hostCharNonASCII, 0x9f: hostCharNonASCII,
+	0xa0: hostCharNonASCII, 0xa1: hostCharNonASCII, 0xa2: hostCharNonASCII, 0xa3: hostCharNonASCII,
+	0xa4: hostCharNonASCII, 0xa5: hostCharNonASCII, 0xa6: hostCharNonASCII, 0xa7: hostCharNonASCII,
+	0xa8: hostCharNonASCII, 0xa9: hostCharNonASCII, 0xaa: hostCharNonASCII, 0xab: hostCharNonASCII,
+	0xac: hostCharNonASCII, 0xad: hostCharNonASCII, 0xae: hostCharNonASCII, 0xaf: hostCharNonASCII,
+	0xb0: hostCharNonASCII, 0xb1: hostCharNonASCII, 0xb2: hostCharNonASCII, 0xb3: hostCharNonASCII,
+	0xb4: hostCharNonASCII, 0xb5: hostCharNonASCII, 0xb6: hostCharNonASCII, 0xb7: hostCharNonASCII,
+	0xb8: hostCharNonASCII, 0xb9: hostCharNonASCII, 0xba: hostCharNonASCII, 0xbb: hostCharNonASCII,
+	0xbc: hostCharNonASCII, 0xbd: hostCharNonASCII, 0xbe: hostCharNonASCII, 0xbf: hostCharNonASCII,
+	0xc0: hostCharNonASCII, 0xc1: hostCharNonASCII, 0xc2: hostCharNonASCII, 0xc3: hostCharNonASCII,
+	0xc4: hostCharNonASCII, 0xc5: hostCharNonASCII, 0xc6: hostCharNonASCII, 0xc7: hostCharNonASCII,
+	0xc8: hostCharNonASCII, 0xc9: hostCharNonASCII, 0xca: hostCharNonASCII, 0xcb: hostCharNonASCII,
+	0xcc: hostCharNonASCII, 0xcd: hostCharNonASCII, 0xce: hostCharNonASCII, 0xcf: hostCharNonASCII,
+	0xd0: hostCharNonASCII, 0xd1: hostCharNonASCII, 0xd2: hostCharNonASCII, 0xd3: hostCharNonASCII,
+	0xd4: hostCharNonASCII, 0xd5: hostCharNonASCII, 0xd6: hostCharNonASCII, 0xd7: hostCharNonASCII,
+	0xd8: hostCharNonASCII, 0xd9: hostCharNonASCII, 0xda: hostCharNonASCII, 0xdb: hostCharNonASCII,
+	0xdc: hostCharNonASCII, 0xdd: hostCharNonASCII, 0xde: hostCharNonASCII, 0xdf: hostCharNonASCII,
+	0xe0: hostCharNonASCII, 0xe1: hostCharNonASCII, 0xe2: hostCharNonASCII, 0xe3: hostCharNonASCII,
+	0xe4: hostCharNonASCII, 0xe5: hostCharNonASCII, 0xe6: hostCharNonASCII, 0xe7: hostCharNonASCII,
+	0xe8: hostCharNonASCII, 0xe9: hostCharNonASCII, 0xea: hostCharNonASCII, 0xeb: hostCharNonASCII,
+	0xec: hostCharNonASCII, 0xed: hostCharNonASCII, 0xee: hostCharNonASCII, 0xef: hostCharNonASCII,
+	0xf0: hostCharNonASCII, 0xf1: hostCharNonASCII, 0xf2: hostCharNonASCII, 0xf3: hostCharNonASCII,
+	0xf4: hostCharNonASCII, 0xf5: hostCharNonASCII, 0xf6: hostCharNonASCII, 0xf7: hostCharNonASCII,
+	0xf8: hostCharNonASCII, 0xf9: hostCharNonASCII, 0xfa: hostCharNonASCII, 0xfb: hostCharNonASCII,
+	0xfc: hostCharNonASCII, 0xfd: hostCharNonASCII, 0xfe: hostCharNonASCII, 0xff: hostCharNonASCII,
+}
+
 func normalizeRequestHost(host string) string {
+	if host == "" {
+		return ""
+	}
+	if host[0] == '[' {
+		return normalizeRequestHostSlow(host)
+	}
+
+	n := len(host)
+	labelStart := 0
+	for i := 0; i < n; i++ {
+		cls := requestHostCharTable[host[i]]
+		if cls == hostCharLabel {
+			continue
+		}
+		switch cls {
+		case hostCharDot:
+			labelLen := i - labelStart
+			if labelLen == 0 || labelLen > maxDNSLabelLength || host[labelStart] == '-' || host[i-1] == '-' {
+				if strings.IndexByte(host[i+1:], ':') != -1 {
+					return normalizeRequestHostSlow(host)
+				}
+				return ""
+			}
+			if labelLen >= 4 && host[labelStart+2] == '-' && host[labelStart+3] == '-' &&
+				(host[labelStart]|0x20) == 'x' && (host[labelStart+1]|0x20) == 'n' {
+				return normalizeRequestHostSlow(host)
+			}
+			labelStart = i + 1
+		case hostCharColon:
+			if i > 0 && i+1 < n && isASCIIDigits(host[i+1:]) {
+				host = host[:i]
+				n = i
+				goto finish
+			}
+			return normalizeRequestHostSlow(host)
+		case hostCharNonASCII:
+			return normalizeRequestHostSlow(host)
+		default:
+			if strings.IndexByte(host[i+1:], ':') != -1 {
+				return normalizeRequestHostSlow(host)
+			}
+			return ""
+		}
+	}
+
+finish:
+	if labelStart == n {
+		// Host ended with a single trailing dot.
+		host = host[:n-1]
+	} else {
+		labelLen := n - labelStart
+		if labelLen > maxDNSLabelLength || host[labelStart] == '-' || host[n-1] == '-' {
+			return ""
+		}
+		if labelLen >= 4 && host[labelStart+2] == '-' && host[labelStart+3] == '-' &&
+			(host[labelStart]|0x20) == 'x' && (host[labelStart+1]|0x20) == 'n' {
+			return normalizeRequestHostSlow(host)
+		}
+	}
+	if len(host) == 0 || len(host) > maxDNSHostLength {
+		return ""
+	}
+	return host
+}
+
+func normalizeRequestHostSlow(host string) string {
 	host = requestHostWithoutPort(host)
 	host = normalizeHostAddress(host)
 	if strings.IndexByte(host, ':') != -1 {
@@ -368,7 +512,7 @@ func normalizeDNSHost(host string) (string, bool) {
 
 func normalizeRequestDNSHost(host string) (string, bool) {
 	host = trimTrailingHostDot(host)
-	if host == "" {
+	if host == "" || host[len(host)-1] == '.' {
 		return "", false
 	}
 	if ok := validASCIIHost(host, true); ok {
