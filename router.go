@@ -293,13 +293,34 @@ func (r *Router) Use(mw ...Middleware) {
 // ServeHTTP satisfies [http.Handler]. It should usually be called by net/http
 // rather than directly.
 func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if !r.hasHosts && !r.hasDynamicPathPatterns && r.hasRoutes && (req.URL.RawPath == "" || !hasEscapedSlash(req.URL.RawPath)) {
+		if entry := r.pathEntries[req.URL.Path]; entry != nil && entry.methods != nil {
+			r.serveRouteMethodsNoParams(w, req, entry.methods)
+			return
+		}
+		if !r.hasSubRouters && r.strictSlash {
+			req.Pattern = ""
+			r.notFoundHandler.ServeHTTP(w, req)
+			return
+		}
+	}
+	r.serveSlow(w, req)
+}
+
+func (r *Router) serveSlow(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.Path
 	decodeParams := false
-	if hasEscapedSlash(req.URL.RawPath) {
+	if req.URL.RawPath != "" && hasEscapedSlash(req.URL.RawPath) {
 		path, decodeParams = escapedSlashMatchPath(req)
 	}
 	var params match.Params
-	r.serve(w, req, path, &params, decodeParams)
+	if r.hasHosts && r.serveHost(w, req, path, &params, decodeParams) {
+		return
+	}
+	if r.servePath(w, req, path, &params, decodeParams) {
+		return
+	}
+	r.notFoundHandler.ServeHTTP(w, requestForHandler(req, &params, ""))
 }
 
 // serve dispatches req below r. Every routing level appends its captures to
@@ -357,27 +378,25 @@ func (r *Router) servePath(w http.ResponseWriter, req *http.Request, path string
 		}
 
 		if relaxedPath, relaxed := r.relaxedSlashPath(path); relaxed {
-			relaxedParams := params
-			var scratch match.Params
 			if params.Len() != base {
-				// The first lookup matched a subrouter and its captures must
-				// stay in params in case the relaxed lookup is not used. Match
-				// the relaxed path into a separate buffer.
-				for i := 0; i < base; i++ {
-					param := params.At(i)
-					scratch.Append(param.Key, param.Val)
+				if r.serveRelaxedSlashWithScratch(w, req, relaxedPath, params, base, decodeParams) {
+					return true
 				}
-				relaxedParams = &scratch
-			}
-			relaxedEntry, relaxedOK := r.matchPath(relaxedPath, relaxedParams)
-			if relaxedOK && relaxedEntry.methods != nil && !routePatternEndsInSlash(relaxedEntry.methods.pattern) {
-				if decodeParams {
-					restoreParams(relaxedParams, base)
+			} else {
+				var relaxedEntry *pathEntry
+				var relaxedOK bool
+				if r.hasDynamicPathPatterns {
+					relaxedEntry, relaxedOK = r.matchPath(relaxedPath, params)
+				} else {
+					relaxedEntry, relaxedOK = r.pathEntries[relaxedPath]
 				}
-				r.serveRouteMethods(w, req, relaxedEntry.methods, relaxedParams)
-				return true
-			}
-			if relaxedParams == params {
+				if relaxedOK && relaxedEntry.methods != nil && !routePatternEndsInSlash(relaxedEntry.methods.pattern) {
+					if decodeParams {
+						restoreParams(params, base)
+					}
+					r.serveRouteMethods(w, req, relaxedEntry.methods, params)
+					return true
+				}
 				params.Truncate(base)
 			}
 		}
@@ -486,6 +505,32 @@ func remainingChildPath(path string, index int) string {
 	return path[index-1:]
 }
 
+func (r *Router) serveRelaxedSlashWithScratch(w http.ResponseWriter, req *http.Request, relaxedPath string, params *match.Params, base int, decodeParams bool) bool {
+	// The first lookup matched a subrouter and its captures must
+	// stay in params in case the relaxed lookup is not used. Match
+	// the relaxed path into a separate buffer.
+	var scratch match.Params
+	for i := 0; i < base; i++ {
+		param := params.At(i)
+		scratch.Append(param.Key, param.Val)
+	}
+	var relaxedEntry *pathEntry
+	var relaxedOK bool
+	if r.hasDynamicPathPatterns {
+		relaxedEntry, relaxedOK = r.matchPath(relaxedPath, &scratch)
+	} else {
+		relaxedEntry, relaxedOK = r.pathEntries[relaxedPath]
+	}
+	if relaxedOK && relaxedEntry.methods != nil && !routePatternEndsInSlash(relaxedEntry.methods.pattern) {
+		if decodeParams {
+			restoreParams(&scratch, base)
+		}
+		r.serveRouteMethods(w, req, relaxedEntry.methods, &scratch)
+		return true
+	}
+	return false
+}
+
 func (r *Router) serveRouteMethods(w http.ResponseWriter, req *http.Request, methods *routeMethods, params *match.Params) {
 	route := methods.routeFor(req.Method, r.implicitHead)
 	if route == nil {
@@ -495,6 +540,19 @@ func (r *Router) serveRouteMethods(w http.ResponseWriter, req *http.Request, met
 	}
 
 	route.handler.ServeHTTP(w, requestForHandler(req, params, route.pattern))
+}
+
+func (r *Router) serveRouteMethodsNoParams(w http.ResponseWriter, req *http.Request, methods *routeMethods) {
+	route := methods.routeFor(req.Method, r.implicitHead)
+	if route == nil {
+		r.setAllowHeader(w, methods)
+		req.Pattern = methods.pattern
+		r.methodNotAllowedHandler.ServeHTTP(w, req)
+		return
+	}
+
+	req.Pattern = route.pattern
+	route.handler.ServeHTTP(w, req)
 }
 
 func (r *Router) setAllowHeader(w http.ResponseWriter, methods *routeMethods) {
