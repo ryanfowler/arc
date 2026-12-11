@@ -76,7 +76,7 @@ func (r *Router) TrySubRouter(pattern string) (*Router, error) {
 	}
 
 	child.router.patternPrefix = joinPatterns(r.patternPrefix, pattern)
-	r.hasSubRouters = true
+	r.registerChild(matchPattern, child)
 	return child.router, nil
 }
 
@@ -146,7 +146,7 @@ func (r *Router) TryMount(pattern string, h http.Handler) error {
 		return err
 	}
 
-	r.hasSubRouters = true
+	r.registerChild(matchPattern, child)
 	return nil
 }
 
