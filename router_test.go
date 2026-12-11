@@ -3030,6 +3030,62 @@ func TestNormalizeRequestHostMatchesSlowPath(t *testing.T) {
 	}
 }
 
+func TestHostMatcherSingleHostMatchesDNSRouter(t *testing.T) {
+	patterns := []string{
+		"api.example.com",
+		"::1",
+		"::1..",
+		"{tenant}.example.com",
+	}
+	hosts := []string{
+		"",
+		".",
+		"api.example.com",
+		"API.EXAMPLE.COM",
+		"api.example.com.",
+		"api.example.com..",
+		"acme.example.com",
+		"ACME.EXAMPLE.COM",
+		"acme.example.com.",
+		"acme.example.com..",
+		".example.com",
+		"a.b.example.com",
+		"example.com",
+		"other.org",
+		"::1",
+		"::1.",
+		"::1..",
+		strings.Repeat("a", 63) + ".example.com",
+		strings.Repeat("a", 64) + ".example.com",
+	}
+
+	for _, pattern := range patterns {
+		t.Run(pattern, func(t *testing.T) {
+			var m hostMatcher[string]
+			if err := m.TryInsert(pattern, pattern); err != nil {
+				t.Fatalf("TryInsert(%q) error = %v", pattern, err)
+			}
+			if m.singleKind == singleHostNone {
+				t.Fatalf("expected singleHost fast path for %q", pattern)
+			}
+
+			for _, host := range hosts {
+				var fastParams, slowParams match.Params
+				fastVal, fastOK := m.MatchAppend(host, &fastParams)
+				slowVal, slowOK := m.dnsRoutes.MatchAppend(host, &slowParams)
+
+				if fastOK != slowOK || fastVal != slowVal || !slices.Equal(fastParams.All(), slowParams.All()) {
+					t.Fatalf("pattern=%q host=%q: fast=(%q, %v, %v) != slow=(%q, %v, %v)",
+						pattern, host,
+						fastVal, fastOK, fastParams.All(),
+						slowVal, slowOK, slowParams.All(),
+					)
+				}
+			}
+		})
+	}
+}
+
 func TestSingleChildMatcherMatchesGeneralPrefixMatcher(t *testing.T) {
 	patterns := []string{
 		"/",

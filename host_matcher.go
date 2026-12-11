@@ -15,8 +15,21 @@ const (
 	maxDNSLabelLength = 63
 )
 
+type singleHostKind uint8
+
+const (
+	singleHostNone singleHostKind = iota
+	singleHostStatic
+	singleHostLeadingParam
+)
+
 type hostMatcher[T any] struct {
-	dnsRoutes dns.Router[T]
+	dnsRoutes       dns.Router[T]
+	count           int
+	singleKind      singleHostKind
+	singleSuffix    string
+	singleParamName string
+	singleValue     T
 }
 
 type hostLabelPattern struct {
@@ -37,7 +50,40 @@ func (m *hostMatcher[T]) tryInsertNormalized(host string, value T) error {
 	if err := m.dnsRoutes.TryInsert(host, value); err != nil {
 		return hostInsertError(err)
 	}
+	if m.count == 0 {
+		m.initSingleHost(host, value)
+	} else {
+		var zero T
+		m.singleKind = singleHostNone
+		m.singleSuffix = ""
+		m.singleParamName = ""
+		m.singleValue = zero
+	}
+	m.count++
 	return nil
+}
+
+func (m *hostMatcher[T]) initSingleHost(host string, value T) {
+	host = trimTrailingHostDot(host)
+	if !strings.ContainsAny(host, "{}") {
+		m.singleKind = singleHostStatic
+		m.singleSuffix = host
+		m.singleValue = value
+		return
+	}
+	dot := strings.IndexByte(host, '.')
+	if dot < 3 || host[0] != '{' || host[dot-1] != '}' {
+		return
+	}
+	name := host[1 : dot-1]
+	suffix := host[dot:]
+	if name[0] == '*' || strings.ContainsAny(name, "{}") || strings.ContainsAny(suffix, "{}") {
+		return
+	}
+	m.singleKind = singleHostLeadingParam
+	m.singleSuffix = suffix
+	m.singleParamName = name
+	m.singleValue = value
 }
 
 func hostInsertError(err error) error {
@@ -54,7 +100,52 @@ func hostInsertError(err error) error {
 // MatchAppend appends the captured parameters to params. When the result is
 // false, params is unchanged.
 func (m *hostMatcher[T]) MatchAppend(host string, params *match.Params) (T, bool) {
+	switch m.singleKind {
+	case singleHostStatic:
+		host = trimTrailingHostDot(host)
+		if host == m.singleSuffix || asciiEqualFoldLower(host, m.singleSuffix) {
+			return m.singleValue, true
+		}
+		var zero T
+		return zero, false
+	case singleHostLeadingParam:
+		host = trimTrailingHostDot(host)
+		n := len(host)
+		labelLen := n - len(m.singleSuffix)
+		if labelLen <= 0 || labelLen > maxDNSLabelLength || n > maxDNSHostLength {
+			var zero T
+			return zero, false
+		}
+		suffix := host[labelLen:]
+		if suffix != m.singleSuffix && !asciiEqualFoldLower(suffix, m.singleSuffix) {
+			var zero T
+			return zero, false
+		}
+		label := host[:labelLen]
+		if strings.IndexByte(label, '.') != -1 {
+			var zero T
+			return zero, false
+		}
+		params.Append(m.singleParamName, label)
+		return m.singleValue, true
+	}
 	return m.dnsRoutes.MatchAppend(host, params)
+}
+
+func asciiEqualFoldLower(s, lower string) bool {
+	if len(s) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeHostPattern(pattern string) (string, error) {
