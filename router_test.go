@@ -2910,6 +2910,11 @@ func TestNormalizeRequestHost(t *testing.T) {
 			want: "api.example.com",
 		},
 		{
+			name: "double_trailing_dot",
+			host: "api.example.com..",
+			want: "",
+		},
+		{
 			name: "port",
 			host: "api.example.com:8080",
 			want: "api.example.com",
@@ -2956,16 +2961,70 @@ func TestNormalizeRequestHost(t *testing.T) {
 }
 
 func TestNormalizeRequestHostASCIIFastPathAllocatesZero(t *testing.T) {
-	for _, host := range []string{"api.example.com", "API.example.com"} {
+	for _, host := range []string{"api.example.com", "API.example.com", "api.example.com:8080", "api.example.com.", "bad_host.example.com"} {
 		allocs := testing.AllocsPerRun(1000, func() {
 			normalizeHostSink = normalizeRequestHost(host)
 		})
 
-		if normalizeHostSink != host {
-			t.Fatalf("normalizeRequestHost(%q) = %q, want %q", host, normalizeHostSink, host)
+		want := normalizeRequestHostSlow(host)
+		if normalizeHostSink != want {
+			t.Fatalf("normalizeRequestHost(%q) = %q, want %q", host, normalizeHostSink, want)
 		}
 		if allocs != 0 {
 			t.Fatalf("normalizeRequestHost(%q) allocated %v times, want 0", host, allocs)
+		}
+	}
+}
+
+func TestNormalizeRequestHostMatchesSlowPath(t *testing.T) {
+	cases := []string{
+		"",
+		".",
+		"..",
+		"a.",
+		"a..",
+		".a",
+		"-a.example.com",
+		"a-.example.com",
+		"a-b.example.com",
+		"api.example.com",
+		"API.EXAMPLE.COM",
+		"api.example.com.",
+		"api.example.com:8080",
+		"api.example.com.:8080",
+		"api.example.com:",
+		"api.example.com:http",
+		":8080",
+		".:8080",
+		"::1",
+		"[::1]",
+		"[::1]:8080",
+		"FE80::1",
+		"fe80::1.",
+		"a:b:c",
+		"xn--bcher-kva.example.com",
+		"XN--BCHER-KVA.example.com:443",
+		"api.xn--bcher-kva",
+		"api.xn--bcher-kva:443",
+		"bücher.example.com",
+		"BÜCHER.example.com.:8443",
+		"bad_host.example.com",
+		"bad_host.example.com:8080",
+		strings.Repeat("a", 63) + ".com",
+		strings.Repeat("a", 64) + ".com",
+		strings.Repeat("a.", 126) + "b",
+		strings.Repeat("a.", 126) + "b.",
+		strings.Repeat("a.", 127) + "b",
+	}
+	for b := byte(0); b < 0x80; b++ {
+		cases = append(cases, "a"+string(b)+"b.example.com")
+	}
+
+	for _, host := range cases {
+		got := normalizeRequestHost(host)
+		want := normalizeRequestHostSlow(host)
+		if got != want {
+			t.Fatalf("normalizeRequestHost(%q) = %q, want %q", host, got, want)
 		}
 	}
 }
