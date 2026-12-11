@@ -3654,9 +3654,9 @@ func pathMiddleware(name string, paths *[]string) Middleware {
 	}
 }
 
-func TestRouterDispatchIsTheSameWithAndWithoutCompiledPathRoutes(t *testing.T) {
-	// A router with more than maxCompiledPathPatterns patterns does not keep a
-	// compiled matcher. The filler routes do not match any request below.
+func TestRouterDispatchIsTheSameForSmallAndLargeTables(t *testing.T) {
+	// Verify dispatch produces the same results for both small and large route
+	// tables. The filler routes do not match any request below.
 	newRouter := func(fillers int) *Router {
 		fill := func(router *Router) {
 			for i := 0; i < fillers; i++ {
@@ -3684,9 +3684,6 @@ func TestRouterDispatchIsTheSameWithAndWithoutCompiledPathRoutes(t *testing.T) {
 		admin.Get("/jobs/{id}", handler)
 		for _, router := range []*Router{r, api, tenant, admin} {
 			fill(router)
-			if compiled := router.compiledPathRoutes != nil; compiled != (fillers == 0) {
-				t.Fatalf("with %d fillers: compiled = %v", fillers, compiled)
-			}
 		}
 		return r
 	}
@@ -3713,11 +3710,11 @@ func TestRouterDispatchIsTheSameWithAndWithoutCompiledPathRoutes(t *testing.T) {
 	}
 
 	compiled := newRouter(0)
-	plain := newRouter(maxCompiledPathPatterns + 1)
+	large := newRouter(300)
 
 	for _, tc := range requests {
 		want := httptest.NewRecorder()
-		plain.ServeHTTP(want, httptest.NewRequest(tc.method, tc.target, nil))
+		large.ServeHTTP(want, httptest.NewRequest(tc.method, tc.target, nil))
 		got := httptest.NewRecorder()
 		compiled.ServeHTTP(got, httptest.NewRequest(tc.method, tc.target, nil))
 
@@ -3732,18 +3729,36 @@ func TestRouterDispatchIsTheSameWithAndWithoutCompiledPathRoutes(t *testing.T) {
 	}
 }
 
-func TestRouterStopsCompilingPathRoutesAboveLimit(t *testing.T) {
+func TestRouterLazyCompilesPathRoutes(t *testing.T) {
 	r := New()
-	for i := 0; i < maxCompiledPathPatterns; i++ {
+	for i := 0; i < 300; i++ {
 		r.Get("/items/"+strconv.Itoa(i)+"/{id}", writeStatus(http.StatusNoContent))
 	}
-	if r.compiledPathRoutes == nil {
-		t.Fatalf("router with %d patterns is not compiled", maxCompiledPathPatterns)
+	if r.compiledPathRoutes.Load() != nil {
+		t.Fatalf("router compiled pathRoutes eagerly before serving")
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/items/"+strconv.Itoa(id)+"/a", nil))
+			if rec.Code != http.StatusNoContent {
+				t.Errorf("status = %d, want %d", rec.Code, http.StatusNoContent)
+			}
+		}(g)
+	}
+	wg.Wait()
+
+	if r.compiledPathRoutes.Load() == nil {
+		t.Fatalf("router did not compile pathRoutes after serving")
 	}
 
 	r.Get("/late/{id}", writeStatus(http.StatusAccepted))
-	if r.compiledPathRoutes != nil {
-		t.Fatalf("router with %d patterns is compiled", maxCompiledPathPatterns+1)
+	if r.compiledPathRoutes.Load() != nil {
+		t.Fatalf("router did not invalidate compiledPathRoutes after registration")
 	}
 
 	for target, want := range map[string]int{
@@ -3754,6 +3769,28 @@ func TestRouterStopsCompilingPathRoutesAboveLimit(t *testing.T) {
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
 		assertStatus(t, rec, want)
 	}
+	if r.compiledPathRoutes.Load() == nil {
+		t.Fatalf("router did not recompile pathRoutes after late registration")
+	}
+
+	sub := r.SubRouter("/sub/{name}")
+	sub.Get("/info", writeStatus(http.StatusCreated))
+	if r.compiledPathRoutes.Load() != nil {
+		t.Fatalf("router did not invalidate compiledPathRoutes after subrouter registration")
+	}
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/sub/foo/info", nil))
+	assertStatus(t, rec, http.StatusCreated)
+
+	r.Mount("/mnt/{bucket}", writeStatus(http.StatusOK))
+	if r.compiledPathRoutes.Load() != nil {
+		t.Fatalf("router did not invalidate compiledPathRoutes after mount registration")
+	}
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/mnt/data/file", nil))
+	assertStatus(t, rec, http.StatusOK)
 }
 
 func TestRelaxedSlashRouteReplacesSubRouterCaptures(t *testing.T) {
